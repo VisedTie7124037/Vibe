@@ -32,7 +32,14 @@ public final class PearlCatcherModule extends FeatureModule {
     @Override public void afterWalking(){MoveFixModule fix=module(MoveFixModule.class);if(shot==null||fix==null||!fix.ownsRotation(getId())||!allowed()||Math.abs(RotationMath.difference(shot.yaw,fix.getRotationYaw()))>1.5||Math.abs(shot.pitch-fix.getRotationPitch())>1.5)return;
         ProjectileForecast.Flight own=ProjectileForecast.trace(mc.theWorld,ProjectileAimSolver.origin(mc.thePlayer.getPositionEyes(1),fix.getRotationYaw()),ProjectileAimSolver.velocity(fix.getRotationYaw(),fix.getRotationPitch()),false,.125,null,80,mc.thePlayer);
         if(!own.loaded||own.impact==null||own.impact.hitVec.squareDistanceTo(landing)>2.25)return;
-        HotbarSwitches.Lease lease=HotbarSwitches.acquire(this,switching,slot,HotbarSwitches.PROJECTILE+5);if(lease==null)return;try{if(lease.active())mc.playerController.sendUseItem(mc.thePlayer,mc.theWorld,HotbarSwitches.stack());else return;}finally{lease.close();}
+        HotbarSwitches.Lease lease=HotbarSwitches.acquire(this,switching,slot,HotbarSwitches.PROJECTILE+5);if(lease==null)return;
+        try{if(!lease.active())return;
+            // sendUseItem runs ItemEnderPearl.useItemRightClick locally, which
+            // reads the player's rotation fields. Without the fake rotation the
+            // client pearl flies toward the camera while the server pearl uses
+            // the sent rotation, so the pearl appears to land in the wrong spot.
+            fix.withActionRotation(getId(),()->{int token=HotbarSwitches.beginActionHook();try{return mc.playerController.sendUseItem(mc.thePlayer,mc.theWorld,HotbarSwitches.stack());}finally{HotbarSwitches.endActionHook(token);}});
+        }finally{lease.close();}
         target=null;shot=null;landing=null;clearRotation();
     }
     private void clearRotation(){MoveFixModule fix=module(MoveFixModule.class);if(fix!=null)fix.clearFakeRotation(getId());}

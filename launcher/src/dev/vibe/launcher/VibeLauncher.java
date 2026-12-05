@@ -7,10 +7,14 @@ import dev.vibe.launcher.core.ErrorCode;
 import dev.vibe.launcher.core.FileUtil;
 import dev.vibe.launcher.core.Http;
 import dev.vibe.launcher.core.I18n;
+import dev.vibe.launcher.core.LauncherException;
 import dev.vibe.launcher.core.Settings;
 import dev.vibe.launcher.core.Text;
 import dev.vibe.launcher.game.GameProfile;
+import dev.vibe.launcher.minecraft.GameRuntime;
+import dev.vibe.launcher.minecraft.LaunchCommand;
 import dev.vibe.launcher.ui.LauncherFrame;
+import dev.vibe.launcher.versions.VersionStore;
 import java.awt.GraphicsEnvironment;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -18,7 +22,11 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 
@@ -63,6 +71,11 @@ public final class VibeLauncher {
         log.info(PRODUCT + " " + VERSION + " starting on Java " + System.getProperty("java.version") + ", " + System.getProperty("os.name")
                 + " " + System.getProperty("os.arch") + "; data in " + paths.root());
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> log.error(ErrorCode.UNEXPECTED.id() + " Uncaught error on " + thread.getName(), error));
+
+        // Headless verification mode: print the launch command without a window.
+        if (Arrays.asList(args).contains("--dump-launch")) {
+            System.exit(dumpLaunch(args, paths, log));
+        }
 
         final Settings settings = new Settings(paths.settingsFile(), log);
         I18n.init(settings.language(), new GameProfile(paths.profile()).clientLanguage());
@@ -124,6 +137,90 @@ public final class VibeLauncher {
         };
         if (SwingUtilities.isEventDispatchThread()) show.run();
         else SwingUtilities.invokeLater(show);
+    }
+
+    /**
+     * Headless {@code --dump-launch} mode: prints the exact java command the
+     * launcher would start, in the same JSON shape as the Rust rewrite, so the
+     * two launchers can be compared character by character.
+     *
+     * @return the process exit code
+     */
+    private static int dumpLaunch(String[] args, AppPaths paths, AppLog log) {
+        List<String> options = Arrays.asList(args);
+        try {
+            Settings settings = new Settings(paths.settingsFile(), log);
+            GameRuntime runtime = new GameRuntime(paths, log);
+            String java8 = settings.java8Home();
+            Path javaHome;
+            if (!Text.blank(java8)) javaHome = Paths.get(java8);
+            else if (Files.isDirectory(paths.runtimes().resolve("temurin-8"))) javaHome = paths.runtimes().resolve("temurin-8");
+            else if (System.getenv("JAVA_HOME") != null) javaHome = Paths.get(System.getenv("JAVA_HOME"));
+            else throw new LauncherException(ErrorCode.JAVA_BROKEN, "No Java 8 runtime found");
+            String name = option(args, "--name");
+            String uuid = option(args, "--uuid");
+            int memory = settings.memoryMb();
+            for (int i = 0; i < args.length - 1; i++) {
+                if (args[i].equals("--memory")) memory = Integer.parseInt(args[i + 1]);
+            }
+            Path readyFile = paths.root().resolve("session.ready");
+            LaunchCommand.Launch launch = runtime.launch(javaHome, memory, name, uuid, readyFile);
+            if (options.contains("--json")) {
+                StringBuilder out = new StringBuilder();
+                out.append("{\n  \"command\": [\n");
+                for (int i = 0; i < launch.command.size(); i++) {
+                    out.append("    ").append(jsonString(launch.command.get(i)));
+                    out.append(i + 1 < launch.command.size() ? "," : "").append("\n");
+                }
+                out.append("  ],\n  \"workDir\": ").append(jsonString(launch.workDir.toString())).append(",\n");
+                out.append("  \"environment\": [\n");
+                int index = 0;
+                for (Map.Entry<String, String> entry : launch.environment.entrySet()) {
+                    out.append("    {\n      \"key\": ").append(jsonString(entry.getKey()));
+                    out.append(",\n      \"value\": ").append(jsonString(entry.getValue())).append("\n    }");
+                    out.append(++index < launch.environment.size() ? "," : "").append("\n");
+                }
+                out.append("  ]\n}");
+                System.out.println(out);
+            } else {
+                StringBuilder line = new StringBuilder();
+                for (String part : launch.command) {
+                    if (line.length() > 0) line.append(' ');
+                    line.append(part.contains(" ") ? "\"" + part + "\"" : part);
+                }
+                System.out.println(line);
+                for (Map.Entry<String, String> entry : launch.environment.entrySet()) {
+                    System.out.println("env " + entry.getKey() + "=" + entry.getValue());
+                }
+                System.out.println("dir " + launch.workDir);
+            }
+            return 0;
+        } catch (Exception error) {
+            System.err.println("dump-launch failed: " + Text.describe(error));
+            return 1;
+        }
+    }
+
+    /** The value after {@code flag}, or "" when absent. */
+    private static String option(String[] args, String flag) {
+        for (int i = 0; i < args.length - 1; i++) {
+            if (args[i].equals(flag)) return args[i + 1];
+        }
+        return "";
+    }
+
+    /** A JSON string literal, escaping what serde_json escapes. */
+    private static String jsonString(String value) {
+        StringBuilder out = new StringBuilder("\"");
+        for (char c : value.toCharArray()) {
+            if (c == '"' || c == '\\') out.append('\\').append(c);
+            else if (c == '\n') out.append("\\n");
+            else if (c == '\r') out.append("\\r");
+            else if (c == '\t') out.append("\\t");
+            else if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+            else out.append(c);
+        }
+        return out.append('"').toString();
     }
 
     /** One launcher per data folder: two would update and build the same checkout at once. */

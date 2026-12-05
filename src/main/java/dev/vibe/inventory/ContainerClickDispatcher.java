@@ -111,6 +111,73 @@ public final class ContainerClickDispatcher {
         return true;
     }
 
+    /**
+     * Left-clicks an occupied slot while the cursor holds a stack. Vanilla
+     * swaps the two stacks. Needed when the inventory is full: the held stack
+     * has to go somewhere, and only a swap can free a slot while carrying.
+     */
+    public boolean clickSwap(Container container, int slot, long delayMs) {
+        if (container == null || minecraft.thePlayer == null || minecraft.playerController == null
+                || slot < 0 || slot >= container.inventorySlots.size()
+                || minecraft.thePlayer.openContainer != container
+                || container.windowId != minecraft.thePlayer.openContainer.windowId
+                || (!(minecraft.currentScreen instanceof GuiContainer) && !PlayerInventorySession.owns(this))) {
+            reset();
+            return false;
+        }
+        if (PlayerInventorySession.isBusy() && !PlayerInventorySession.owns(this)) return false;
+        if (Mouse.isCreated() && (Mouse.isButtonDown(0) || Mouse.isButtonDown(1))) return false;
+        if (minecraft.thePlayer.inventory.getItemStack() == null) { reset(); return false; }
+        net.minecraft.inventory.Slot target = container.getSlot(slot);
+        if (target == null || !target.getHasStack() || !target.canTakeStack(minecraft.thePlayer)) return false;
+        if (!gate(container)) return false;
+        send(container, slot, 0, 0, delayMs);
+        return true;
+    }
+
+    /**
+     * Clicks outside the window: vanilla drops the whole stack held on the
+     * cursor. No slot is touched, so no unprotected item can be lost here.
+     */
+    public boolean clickDropHeld(Container container, long delayMs) {
+        if (container == null || minecraft.thePlayer == null || minecraft.playerController == null
+                || minecraft.thePlayer.openContainer != container
+                || container.windowId != minecraft.thePlayer.openContainer.windowId
+                || (!(minecraft.currentScreen instanceof GuiContainer) && !PlayerInventorySession.owns(this))) {
+            reset();
+            return false;
+        }
+        if (PlayerInventorySession.isBusy() && !PlayerInventorySession.owns(this)) return false;
+        if (Mouse.isCreated() && (Mouse.isButtonDown(0) || Mouse.isButtonDown(1))) return false;
+        if (minecraft.thePlayer.inventory.getItemStack() == null) { reset(); return false; }
+        if (!gate(container)) return false;
+        send(container, -999, 0, 0, delayMs);
+        return true;
+    }
+
+    private boolean gate(Container container) {
+        if (sharedPlayer != minecraft.thePlayer) {
+            sharedPlayer = minecraft.thePlayer; sharedNext = 0; sharedTick = sharedSettle = Integer.MIN_VALUE;
+        }
+        if (activeWindow != -1 && activeWindow != container.windowId) reset();
+        int tick = minecraft.thePlayer.ticksExisted;
+        long now = clock.getAsLong();
+        return !(now < nextAllowed || lastDispatchTick == tick || tick < settleUntilTick
+                || sharedTick == tick || tick < sharedSettle);
+    }
+
+    private void send(Container container, int slot, int button, int mode, long delayMs) {
+        long now = clock.getAsLong();
+        int tick = minecraft.thePlayer.ticksExisted;
+        activeWindow = container.windowId;
+        minecraft.playerController.windowClick(container.windowId, slot, button, mode, minecraft.thePlayer);
+        lastDispatchTick = tick;
+        nextAllowed = now + Math.max(0L, delayMs);
+        settleUntilTick = tick + 1;
+        sharedNext = nextAllowed; sharedTick = tick; sharedSettle = settleUntilTick;
+        burstTick = Integer.MIN_VALUE;
+    }
+
     private boolean isSupportedVanillaClick(int button, int mode) {
         if (mode == 0 || mode == 1) {
             return button == 0 || button == 1;

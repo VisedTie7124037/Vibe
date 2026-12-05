@@ -8,7 +8,13 @@ import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.network.play.client.C16PacketClientStatus;
 
-/** A bounded player-inventory session. Hidden mode still uses vanilla open/close notifications. */
+/**
+ * A bounded player-inventory session. A hidden session only sends the
+ * one-time vanilla inventory notification. It can also skip the closing
+ * notification: the server answers C0DPacketCloseWindow with
+ * Container.onContainerClosed(), which throws whatever is still on its
+ * cursor (the in-flight item) on the ground.
+ */
 public final class PlayerInventorySession implements AutoCloseable {
     private static PlayerInventorySession active;
     private final Minecraft mc = Minecraft.getMinecraft();
@@ -17,9 +23,21 @@ public final class PlayerInventorySession implements AutoCloseable {
     private Object world;
     private GuiScreen openedScreen;
     private boolean spoofed;
+    private boolean closeSpoofed = true;
+    private EntityPlayerSP notifiedPlayer;
+    private Object notifiedWorld;
     public PlayerInventorySession(ContainerClickDispatcher owner) { this.owner = owner; }
     public boolean open(String mode) { return open(mode, false); }
-    public boolean open(String mode, boolean allowCarried) {
+    public boolean open(String mode, boolean allowCarried) { return open(mode, allowCarried, true); }
+    /**
+     * @param closeSpoofed whether a hidden session sends the vanilla close
+     *                     notification when it ends. Sorting must not: the
+     *                     server answers it with
+     *                     Container.onContainerClosed(), dropping whatever
+     *                     is still on its cursor.
+     */
+    public boolean open(String mode, boolean allowCarried, boolean closeSpoofed) {
+        this.closeSpoofed = closeSpoofed;
         if (active == this) return valid();
         if (active != null) { if (!active.valid()) active.close(); else return false; }
         if (mc.thePlayer == null || mc.theWorld == null || mc.thePlayer.openContainer != mc.thePlayer.inventoryContainer
@@ -30,7 +48,14 @@ public final class PlayerInventorySession implements AutoCloseable {
         if (mode.equals("Inventory Only") && !(mc.currentScreen instanceof GuiInventory)) return false;
         player = mc.thePlayer; world = mc.theWorld;
         if (!(mc.currentScreen instanceof GuiInventory)) {
-            player.sendQueue.addToSendQueue(new C16PacketClientStatus(C16PacketClientStatus.EnumState.OPEN_INVENTORY_ACHIEVEMENT));
+            // The inventory window (id 0) is always open on the server, so
+            // the notification is cosmetic and only needs to be sent once per
+            // connection. Sending it periodically (or closing the window)
+            // would make the server drop the carried stack.
+            if (notifiedPlayer != player || notifiedWorld != world) {
+                player.sendQueue.addToSendQueue(new C16PacketClientStatus(C16PacketClientStatus.EnumState.OPEN_INVENTORY_ACHIEVEMENT));
+                notifiedPlayer = player; notifiedWorld = world;
+            }
             if (mode.equals("Open Inventory")) {
                 openedScreen = new GuiInventory(player); mc.displayGuiScreen(openedScreen);
             } else spoofed = true;
@@ -52,9 +77,12 @@ public final class PlayerInventorySession implements AutoCloseable {
     }
     @Override public void close() {
         if (active != this) return;
-        boolean closeWindow = valid() && player.inventory.getItemStack() == null && (spoofed || openedScreen != null);
+        // A spoofed session never opened a window; closing it would make the
+        // server run Container.onContainerClosed(), dropping its cursor stack.
+        boolean closeWindow = valid() && player.inventory.getItemStack() == null
+                && (openedScreen != null || (spoofed && closeSpoofed));
         active = null;
         if (closeWindow) player.closeScreen();
-        player = null; world = null; openedScreen = null; spoofed = false;
+        player = null; world = null; openedScreen = null; spoofed = false; closeSpoofed = true;
     }
 }

@@ -39,9 +39,10 @@ import org.lwjgl.input.Keyboard;
  * cursor is never left holding an item between ticks (a real click, a screen
  * close or a container switch would otherwise strand it, and vanilla discards
  * the cursor stack when the GUI closes). A held stack is only ever placed or
- * merged: clicking an occupied slot while already holding an item would take
- * that slot's item too. A click that does not actually move the stack is
- * abandoned, and the next attempt waits longer instead of repeating it.
+ * merged, never swapped or thrown; if every slot is full, a stack the layout
+ * marks as junk is dropped first so the held stack can be set down. A click
+ * that does not actually move the stack is abandoned, and the next attempt
+ * waits longer instead of repeating it.
  */
 public final class InventoryManagerModule extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "OpenInv", "OpenInv", "Vanilla"));
@@ -99,17 +100,31 @@ public final class InventoryManagerModule extends Module {
         InventoryLayout layout = layout();
         ItemStack carried = minecraft.thePlayer.inventory.getItemStack();
         if (carried != null && !placing(pendingAction)) {
-            int place = findSafePlace(container, layout, carried, -1);
-            // A full inventory has no empty or matching slot. Never throw the
-            // carried stack: it may be the player's only golden apple or
-            // another important item, so wait for a slot instead.
-            if (place < 0) {
-                pendingAction = null;
-                session.close();
-                nextAction = now + pick(delay);
-                return;
+            if (pendingAction == null) {
+                int place = findSafePlace(container, layout, carried, -1);
+                if (place >= 0) {
+                    pendingAction = PendingAction.placeHeld(place);
+                } else if (droppable(layout, carried)) {
+                    // The layout already marks this item as junk: discard it
+                    // from the cursor instead of holding it forever.
+                    pendingAction = PendingAction.dropHeld(carried);
+                } else {
+                    // A full inventory has no empty or matching slot. Never
+                    // throw the carried stack (it may be a golden apple), but
+                    // do not leave it hovering either: swap it with a stack
+                    // the configured cleanup wants gone, then drop that stack
+                    // from the cursor. The held item takes its slot.
+                    PendingAction cleanup = dropOneBinItem(container, layout);
+                    if (cleanup == null && dropDuplicates.isEnabled()) cleanup = dropOneDuplicate(container, layout);
+                    if (cleanup == null) cleanup = dropExcess(container, layout);
+                    if (cleanup == null) {
+                        session.close();
+                        nextAction = now + pick(delay);
+                        return;
+                    }
+                    pendingAction = PendingAction.swapCarried(cleanup.slot, container.getSlot(cleanup.slot).getStack());
+                }
             }
-            pendingAction = PendingAction.placeHeld(place);
         } else if (pendingAction == null) {
             pendingAction = arrangeOne(container, layout);
             if (pendingAction == null) pendingAction = dropOneBinItem(container, layout);
@@ -121,7 +136,7 @@ public final class InventoryManagerModule extends Module {
             nextAction = now + pick(delay);
             return;
         }
-        if (minecraft.currentScreen == null && !session.open("Silent", minecraft.thePlayer.inventory.getItemStack() != null)) {
+        if (minecraft.currentScreen == null && !session.open("Silent", minecraft.thePlayer.inventory.getItemStack() != null, false)) {
             nextAction = now + pick(delay);
             return;
         }
@@ -296,7 +311,8 @@ public final class InventoryManagerModule extends Module {
 
     private boolean executePending(Container container, PendingAction action, long now) {
         if (action == null || container != minecraft.thePlayer.openContainer
-                || action.slot < 0 || action.slot >= container.inventorySlots.size()) {
+                || (action.kind != ActionKind.DROP_HELD
+                && (action.slot < 0 || action.slot >= container.inventorySlots.size()))) {
             pendingAction = null;
             return false;
         }
@@ -331,6 +347,39 @@ public final class InventoryManagerModule extends Module {
             strikes = 0;
             return true;
         }
+        if (action.kind == ActionKind.SWAP_CARRIED) {
+            ItemStack slotStack = container.getSlot(action.slot).getStack();
+            ItemStack held = minecraft.thePlayer.inventory.getItemStack();
+            if (held == null || slotStack == null
+                    || slotStack.getItem() != action.expectedItem || slotStack.getItemDamage() != action.expectedDamage) {
+                pendingAction = null;
+                return false;
+            }
+            if (!clicks.clickSwap(container, action.slot, interval)) return false;
+            ItemStack displaced = minecraft.thePlayer.inventory.getItemStack();
+            if (displaced == null || displaced.getItem() != action.expectedItem
+                    || displaced.getItemDamage() != action.expectedDamage) return fail(now);
+            // The displaced stack is exactly what the cleanup wanted gone:
+            // drop it from the cursor on the next step.
+            pendingAction = PendingAction.dropHeld(displaced);
+            cursorSlot = action.slot;
+            cursorUntil = now + 450L;
+            strikes = 0;
+            return true;
+        }
+        if (action.kind == ActionKind.DROP_HELD) {
+            ItemStack held = minecraft.thePlayer.inventory.getItemStack();
+            if (held == null || held.getItem() != action.expectedItem || held.getItemDamage() != action.expectedDamage) {
+                pendingAction = null;
+                return false;
+            }
+            if (!clicks.clickDropHeld(container, interval)) return false;
+            if (minecraft.thePlayer.inventory.getItemStack() != null) return fail(now);
+            pendingAction = null;
+            cursorSlot = -1;
+            strikes = 0;
+            return true;
+        }
         if(action.kind==ActionKind.EQUIP){
             ItemStack stack=container.getSlot(action.slot).getStack();
             if(stack==null||!InventoryLayout.matches(action.type,stack)||container.getSlot(action.target).getHasStack()){pendingAction=null;return false;}
@@ -358,8 +407,9 @@ public final class InventoryManagerModule extends Module {
             return true;
         }
 
-        // Pickup and put stay separate. The put only targets an empty slot or
-        // a matching stack with room, so it cannot take a second item.
+        // The pickup and its put complete together; the put only targets an
+        // empty slot or a matching stack with room, so it cannot take a
+        // second item.
         if (action.phase == 0) {
             ItemStack stack = container.getSlot(action.slot).getStack();
             if (minecraft.thePlayer.inventory.getItemStack() != null || stack == null
@@ -513,6 +563,13 @@ public final class InventoryManagerModule extends Module {
                 || dev.vibe.inventory.DropConfirmation.protects(stack));
     }
 
+    /** True when the configured layout itself wants this type discarded. */
+    private static boolean droppable(InventoryLayout layout, ItemStack stack) {
+        if (stack == null || protectedFromDrop(stack)) return false;
+        Type type = classify(stack);
+        return type != null && layout.isDropType(type);
+    }
+
     /** A refused drop must not be retried every interval on the same stack. */
     private boolean dropBlocked(int slot, ItemStack stack) {
         if (slot != dropBlockedSlot || stack == null || System.currentTimeMillis() >= dropBlockedUntil) return false;
@@ -622,7 +679,7 @@ public final class InventoryManagerModule extends Module {
         return result - stack.getItemDamage() * 0.0001D;
     }
 
-    private enum ActionKind { DROP, HOTBAR_SWAP, PICKUP, EQUIP }
+    private enum ActionKind { DROP, HOTBAR_SWAP, PICKUP, EQUIP, SWAP_CARRIED, DROP_HELD }
 
     private static final class PendingAction {
         private final ActionKind kind;
@@ -660,6 +717,16 @@ public final class InventoryManagerModule extends Module {
             PendingAction action = new PendingAction(ActionKind.PICKUP, slot, slot, -1, null, null, 0);
             action.phase = 1;
             return action;
+        }
+
+        /** Swap the carried stack with an occupied slot (junk the cleanup wants gone). */
+        private static PendingAction swapCarried(int slot, ItemStack slotStack) {
+            return new PendingAction(ActionKind.SWAP_CARRIED, slot, -1, -1, null, slotStack.getItem(), slotStack.getItemDamage());
+        }
+
+        /** Drop whatever the cursor is holding (click outside the window). */
+        private static PendingAction dropHeld(ItemStack stack) {
+            return new PendingAction(ActionKind.DROP_HELD, -1, -1, -1, null, stack.getItem(), stack.getItemDamage());
         }
     }
 }

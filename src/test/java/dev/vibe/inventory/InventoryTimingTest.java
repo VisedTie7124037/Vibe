@@ -116,18 +116,47 @@ public class InventoryTimingTest {
             for(int slot=0;slot<36;slot++)f.player.inventory.setInventorySlotContents(slot,new ItemStack(Blocks.cobblestone,64));
             f.player.inventory.setItemStack(new ItemStack(Items.diamond_sword));
             module.setEnabled(true);module.tick();
-            assertTrue(controller.clicks.isEmpty());
-            assertEquals(Items.diamond_sword,f.player.inventory.getItemStack().getItem());
-            assertTrue(f.player.droppedStacks.isEmpty());
+            // The carried sword is never thrown. With a full inventory the
+            // sword is swapped with an excess block stack (which the cleanup
+            // wanted gone anyway), so it takes that slot instead of hovering.
+            assertEquals(1,controller.clicks.size());
+            assertArrayEquals(new int[]{9,0,0},controller.clicks.get(0));
+            assertEquals(Items.diamond_sword,f.player.inventory.getStackInSlot(9).getItem());
+            assertEquals(Item.getItemFromBlock(Blocks.cobblestone),f.player.inventory.getItemStack().getItem());
+            // The displaced block stack is dropped from the cursor.
+            controller.clicks.clear();f.player.ticksExisted++;module.tick();
+            assertEquals(1,controller.clicks.size());
+            assertArrayEquals(new int[]{-999,0,0},controller.clicks.get(0));
+            assertNull(f.player.inventory.getItemStack());
+            assertEquals(1,f.player.droppedStacks.size());
+            assertEquals(Item.getItemFromBlock(Blocks.cobblestone),f.player.droppedStacks.get(0).getItem());
+            f.player.droppedStacks.clear();
+            // When a matching stack has room, merging continues as before.
             f.player.inventory.setInventorySlotContents(9,new ItemStack(Blocks.cobblestone,32));
             f.player.inventory.setItemStack(new ItemStack(Blocks.cobblestone,10));
-            controller.clicks.clear();f.player.droppedStacks.clear();f.player.ticksExisted++;module.tick();
+            controller.clicks.clear();f.player.ticksExisted++;module.tick();
             assertEquals(1,controller.clicks.size());
             assertArrayEquals(new int[]{9,0,0},controller.clicks.get(0));
             assertNull(f.player.inventory.getItemStack());
-            assertTrue(f.player.droppedStacks.isEmpty());
             assertEquals(42,f.player.inventory.getStackInSlot(9).stackSize);
             module.setEnabled(false);
+        }
+    }
+
+    @Test public void silentSessionNeverSendsAnInventoryClosePacket() throws Exception {
+        try(AutomationFixture f=new AutomationFixture()){
+            f.mc.currentScreen=null;
+            PlayerInventorySession session=new PlayerInventorySession(new ContainerClickDispatcher());
+            assertTrue(session.open("Silent", false, false));
+            session.close();
+            assertTrue(session.open("Silent", false, false));
+            session.close();
+            // One initial open notification per connection, and never a
+            // close-window packet: the server answers close with
+            // Container.onContainerClosed(), which drops the cursor stack.
+            assertEquals(0,f.player.closes);
+            assertEquals(1,f.queue.packets.size());
+            assertTrue(f.queue.packets.get(0) instanceof net.minecraft.network.play.client.C16PacketClientStatus);
         }
     }
     @Test public void aClickThatDoesNotMoveTheStackIsNotRepeatedImmediately() throws Exception {

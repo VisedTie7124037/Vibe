@@ -11,9 +11,11 @@ import java.util.function.LongSupplier;
  *
  * This deliberately routes every action through {@code windowClick}, the
  * same controller method used by a real inventory click. It validates the
- * live window/slot before every send, and permits no more than one controller
- * interaction per client tick. Modules retain their existing action choice;
- * this class only serialises the resulting vanilla UI interaction.
+ * live window/slot before every send, and permits no more than one started
+ * interaction per client tick; the matching "put" of a pickup may ride along
+ * in that same tick so a stack is never left on the cursor. Modules retain
+ * their existing action choice; this class only serialises the resulting
+ * vanilla UI interaction.
  */
 public final class ContainerClickDispatcher {
     private final Minecraft minecraft = Minecraft.getMinecraft();
@@ -24,6 +26,8 @@ public final class ContainerClickDispatcher {
     private int activeWindow = -1;
     private int lastDispatchTick = Integer.MIN_VALUE;
     private int settleUntilTick = Integer.MIN_VALUE;
+    private int burstTick = Integer.MIN_VALUE;
+    private int burstWindow = -1;
     private static Object sharedPlayer;
     private static long sharedNext;
     private static int sharedTick = Integer.MIN_VALUE, sharedSettle = Integer.MIN_VALUE;
@@ -73,6 +77,37 @@ public final class ContainerClickDispatcher {
         nextAllowed = now + Math.max(0L, delayMs);
         settleUntilTick = tick + 1;
         sharedNext = nextAllowed; sharedTick = tick; sharedSettle = settleUntilTick;
+        burstTick = tick; burstWindow = container.windowId;
+        return true;
+    }
+
+    /**
+     * A second click that completes the pickup begun earlier in this same
+     * client tick. The window, slot and carried-stack checks still apply; only
+     * the one-interaction-per-tick pacing is skipped. Pickup and put must not
+     * span ticks: a real mouse click, a screen close or a container switch in
+     * between would strand the stack on the cursor (and vanilla discards the
+     * cursor stack when the GUI closes).
+     */
+    public boolean clickFollowUp(Container container, int slot, int button, int mode, long delayMs) {
+        if (minecraft.thePlayer == null || minecraft.playerController == null || container == null
+                || slot < 0 || slot >= container.inventorySlots.size()
+                || minecraft.thePlayer.openContainer != container
+                || container.windowId != minecraft.thePlayer.openContainer.windowId
+                || (!(minecraft.currentScreen instanceof GuiContainer) && !PlayerInventorySession.owns(this))
+                || !isSupportedVanillaClick(button, mode)) {
+            return false;
+        }
+        if (PlayerInventorySession.isBusy() && !PlayerInventorySession.owns(this)) return false;
+        int tick = minecraft.thePlayer.ticksExisted;
+        if (burstTick != tick || burstWindow != container.windowId) return false;
+        // Only the plain place that closes a pickup may ride along.
+        if (mode != 0 || button != 0) return false;
+        if (!CursorClicks.allowed(container, slot, button, mode, minecraft.thePlayer.inventory.getItemStack())) return false;
+        burstTick = Integer.MIN_VALUE;
+        minecraft.playerController.windowClick(container.windowId, slot, button, mode, minecraft.thePlayer);
+        nextAllowed = clock.getAsLong() + Math.max(0L, delayMs);
+        sharedNext = nextAllowed;
         return true;
     }
 
@@ -91,5 +126,7 @@ public final class ContainerClickDispatcher {
         nextAllowed = 0L;
         lastDispatchTick = Integer.MIN_VALUE;
         settleUntilTick = Integer.MIN_VALUE;
+        burstTick = Integer.MIN_VALUE;
+        burstWindow = -1;
     }
 }

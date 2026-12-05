@@ -33,4 +33,16 @@ public final class CursorClicks {
         if (!ItemStack.areItemsEqual(existing, carried) || !ItemStack.areItemStackTagsEqual(existing, carried)) return false;
         return existing.stackSize < Math.min(slot.getSlotStackLimit(), existing.getMaxStackSize());
     }
+
+    /**
+     * Same as {@link #canPlace} but the whole carried stack must fit in one
+     * left click. A partial merge would leave the remainder on the cursor
+     * between ticks, where closing the GUI discards it.
+     */
+    public static boolean canPlaceWhole(Slot slot, ItemStack carried) {
+        if (!canPlace(slot, carried)) return false;
+        ItemStack existing = slot.getStack();
+        if (existing == null) return true;
+        return existing.stackSize + carried.stackSize <= Math.min(slot.getSlotStackLimit(), existing.getMaxStackSize());
+    }
 }

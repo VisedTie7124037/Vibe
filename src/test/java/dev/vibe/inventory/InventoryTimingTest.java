@@ -59,14 +59,19 @@ public class InventoryTimingTest {
             f.player.inventory.setInventorySlotContents(9,new ItemStack(Blocks.dirt));
             f.player.inventory.setInventorySlotContents(10,new ItemStack(Items.diamond_sword));
             module.setEnabled(true);module.tick();
-            assertEquals(1,controller.clicks.size());
-            assertArrayEquals(new int[]{9,0,0},controller.clicks.get(0));
-            assertEquals(Item.getItemFromBlock(Blocks.dirt),f.player.inventory.getItemStack().getItem());
-            f.player.ticksExisted++;module.tick();
+            // The occupant is picked up and parked in the same client tick so
+            // the cursor is never left holding it between ticks.
             assertEquals(2,controller.clicks.size());
+            assertArrayEquals(new int[]{9,0,0},controller.clicks.get(0));
             assertArrayEquals(new int[]{11,0,0},controller.clicks.get(1));
             assertNull(f.player.inventory.getItemStack());
-            assertEquals(Items.diamond_sword,f.player.inventory.getStackInSlot(10).getItem());
+            assertEquals(Item.getItemFromBlock(Blocks.dirt),f.player.inventory.getStackInSlot(11).getItem());
+            f.player.ticksExisted++;module.tick();
+            assertEquals(4,controller.clicks.size());
+            assertArrayEquals(new int[]{10,0,0},controller.clicks.get(2));
+            assertArrayEquals(new int[]{9,0,0},controller.clicks.get(3));
+            assertNull(f.player.inventory.getItemStack());
+            assertEquals(Items.diamond_sword,f.player.inventory.getStackInSlot(9).getItem());
             module.setEnabled(false);
         }
     }

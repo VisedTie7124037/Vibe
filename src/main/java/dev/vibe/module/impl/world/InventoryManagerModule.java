@@ -33,14 +33,15 @@ import org.lwjgl.input.Keyboard;
 
 /**
  * Inventory sorter using RavenBS-style, one-action-at-a-time container I/O.
- * A plan is recomputed from the live container and only one vanilla
- * PlayerController.windowClick is sent per delay interval. Pickup swaps are
- * never queued as raw clicks: the carried stack is checked between each of
- * their steps, so a rejected transaction cannot desynchronise the next
- * click. A held stack is only ever placed or merged: clicking an occupied
- * slot while already holding an item would take that slot's item too.
- * A click that does not actually move the stack is abandoned, and the next
- * attempt waits longer each time instead of repeating the failed packet.
+ * A plan is recomputed from the live container and only one move is started
+ * per delay interval. A pickup is only sent when its destination can take the
+ * whole stack, and the matching put is sent in the same client tick, so the
+ * cursor is never left holding an item between ticks (a real click, a screen
+ * close or a container switch would otherwise strand it, and vanilla discards
+ * the cursor stack when the GUI closes). A held stack is only ever placed or
+ * merged: clicking an occupied slot while already holding an item would take
+ * that slot's item too. A click that does not actually move the stack is
+ * abandoned, and the next attempt waits longer instead of repeating it.
  */
 public final class InventoryManagerModule extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "OpenInv", "OpenInv", "Vanilla"));
@@ -163,8 +164,11 @@ public final class InventoryManagerModule extends Module {
             Type type = assignment.getValue();
             ItemStack existing = container.getSlot(target).getStack();
             if (type == Type.BARRIER) {
-                if (existing != null && !dropBlocked(target, existing)) {
-                    return protectedFromDrop(existing) ? null : PendingAction.drop(target, existing);
+                // A protected stack (golden apple, healing item) is left in
+                // place instead of aborting the whole plan, so it can never
+                // block the rest of the sort.
+                if (existing != null && !dropBlocked(target, existing) && !protectedFromDrop(existing)) {
+                    return PendingAction.drop(target, existing);
                 }
                 continue;
             }
@@ -179,10 +183,18 @@ public final class InventoryManagerModule extends Module {
                 }
                 if(existing==null&&best.getItem() instanceof ItemArmor&&target==5+((ItemArmor)best.getItem()).armorType)
                     return new PendingAction(ActionKind.EQUIP,source,target,-1,type,null,0);
-                if (existing != null && !dev.vibe.inventory.CursorClicks.canPlace(container.getSlot(target), best)) {
-                    int park = findSafePlace(container, layout, existing, target);
+                if (existing != null && !dev.vibe.inventory.CursorClicks.canPlaceWhole(container.getSlot(target), best)) {
+                    int park = findWholeSafePlace(container, layout, existing, target);
                     if (park < 0) continue;
                     return PendingAction.pickup(target, park, classify(existing), existing);
+                }
+                if (!dev.vibe.inventory.CursorClicks.canPlaceWhole(container.getSlot(target), best)) {
+                    // The target only accepts part of the stack. Lifting it
+                    // would leave the remainder on the cursor between ticks,
+                    // so skip unless another slot can take the whole stack.
+                    int destination = findWholeSafePlace(container, layout, best, source);
+                    if (destination < 0) continue;
+                    return PendingAction.pickup(source, destination, type, best);
                 }
                 return PendingAction.pickup(source, target, type, best);
             }
@@ -356,14 +368,39 @@ public final class InventoryManagerModule extends Module {
                 pendingAction = null;
                 return false;
             }
+            // Resolve a whole-stack destination before lifting anything. If
+            // the stack cannot be set down in one click, do not pick it up:
+            // a held remainder would hover on the cursor until the player
+            // clicks, and closing the GUI would discard it.
+            int place = action.target >= 0 && action.target < container.inventorySlots.size()
+                    && dev.vibe.inventory.CursorClicks.canPlaceWhole(container.getSlot(action.target), stack)
+                    ? action.target : -1;
+            if (place < 0) place = findWholeSafePlace(container, layout(), stack, action.slot);
+            if (place < 0) {
+                pendingAction = null;
+                return false;
+            }
             Item expected = stack.getItem();
             int damage = stack.getItemDamage();
             if (!clicks.click(container, action.slot, 0, 0, interval)) return false;
             ItemStack held = minecraft.thePlayer.inventory.getItemStack();
             if (held == null || held.getItem() != expected || held.getItemDamage() != damage) return fail(now);
             action.phase = 1;
-            cursorSlot = action.slot;
+            action.target = place;
+            cursorSlot = place;
+            cursorUntil = now + 450L;
             strikes = 0;
+            // Finish the move in this same client tick. A real mouse click, a
+            // screen close or a world change between ticks is what used to
+            // leave the stack floating (or lose a golden apple) mid-sort.
+            if (clicks.clickFollowUp(container, place, 0, 0, interval)) {
+                ItemStack after = minecraft.thePlayer.inventory.getItemStack();
+                if (after == null) {
+                    pendingAction = null;
+                    return true;
+                }
+            }
+            return true;
         } else {
             ItemStack held = minecraft.thePlayer.inventory.getItemStack();
             if (held == null) {
@@ -406,19 +443,30 @@ public final class InventoryManagerModule extends Module {
 
     /** First slot where {@code carried} can be set down without swapping. {@code avoid} is the slot just picked up. */
     private int findSafePlace(Container container, InventoryLayout layout, ItemStack carried, int avoid) {
+        return findPlace(container, layout, carried, avoid, false);
+    }
+
+    /** Same search, but only slots that take the whole stack in a single click. */
+    private int findWholeSafePlace(Container container, InventoryLayout layout, ItemStack carried, int avoid) {
+        return findPlace(container, layout, carried, avoid, true);
+    }
+
+    private int findPlace(Container container, InventoryLayout layout, ItemStack carried, int avoid, boolean whole) {
+        if (carried == null) return -1;
         if (carried.getItem() instanceof ItemArmor) {
             int armorSlot = 5 + ((ItemArmor) carried.getItem()).armorType;
             if (armorSlot != avoid && armorSlot < container.inventorySlots.size() && !layout.isIgnoredContainerSlot(armorSlot)
-                    && dev.vibe.inventory.CursorClicks.canPlace(container.getSlot(armorSlot), carried)) return armorSlot;
+                    && fits(container.getSlot(armorSlot), carried, whole)) return armorSlot;
         }
         int empty = -1;
         int assignedEmpty = -1;
-        int merge = -1;
+        int mergeWhole = -1;
+        int mergePartial = -1;
         int retreat = -1;
         for (int slot = 9; slot <= 44 && slot < container.inventorySlots.size(); slot++) {
             if (layout.isIgnoredContainerSlot(slot) || assignedType(layout, slot) == Type.BARRIER) continue;
             net.minecraft.inventory.Slot target = container.getSlot(slot);
-            if (!dev.vibe.inventory.CursorClicks.canPlace(target, carried)) continue;
+            if (!fits(target, carried, whole)) continue;
             if (slot == avoid) {
                 if (!target.getHasStack() && retreat < 0) retreat = slot;
                 continue;
@@ -427,11 +475,19 @@ public final class InventoryManagerModule extends Module {
                 if (assignedType(layout, slot) == null) {
                     if (empty < 0) empty = slot;
                 } else if (assignedEmpty < 0) assignedEmpty = slot;
-            } else if (merge < 0) merge = slot;
+            } else if (dev.vibe.inventory.CursorClicks.canPlaceWhole(target, carried)) {
+                if (mergeWhole < 0) mergeWhole = slot;
+            } else if (mergePartial < 0) mergePartial = slot;
         }
         if (empty >= 0) return empty;
         if (assignedEmpty >= 0) return assignedEmpty;
-        return merge >= 0 ? merge : retreat;
+        if (mergeWhole >= 0) return mergeWhole;
+        return mergePartial >= 0 ? mergePartial : retreat;
+    }
+
+    private static boolean fits(net.minecraft.inventory.Slot slot, ItemStack carried, boolean whole) {
+        return whole ? dev.vibe.inventory.CursorClicks.canPlaceWhole(slot, carried)
+                : dev.vibe.inventory.CursorClicks.canPlace(slot, carried);
     }
 
     private static Type assignedType(InventoryLayout layout, int containerSlot) {
@@ -571,7 +627,7 @@ public final class InventoryManagerModule extends Module {
     private static final class PendingAction {
         private final ActionKind kind;
         private final int slot;
-        private final int target;
+        private int target;
         private final int hotbarButton;
         private final Type type;
         private final Item expectedItem;

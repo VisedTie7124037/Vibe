@@ -103,6 +103,13 @@ public class InventoryManagerPlanTest {
         assertNull("Explicit layout assignments take priority over the generic food cap",plan("dropExcess",layout));
         assertEquals(Items.diamond_sword,inventory.items.getStackInSlot(36).getItem());
     }
+    @Test public void aStackWithOnlyAPartialMergeTargetIsNeverLifted() throws Exception {
+        InventoryLayout layout=new InventoryLayout();layout.set(9,Type.BLOCK);
+        inventory.items.setInventorySlotContents(9,new ItemStack(net.minecraft.init.Blocks.dirt,63));
+        inventory.items.setInventorySlotContents(10,new ItemStack(net.minecraft.init.Blocks.dirt,64));
+        for(int slot=11;slot<=44;slot++)inventory.items.setInventorySlotContents(slot,new ItemStack(net.minecraft.init.Blocks.stone,64));
+        assertNull("A partly fitting destination would leave a stack on the cursor",plan("arrangeOne",layout));
+    }
     @Test public void goldenApplesAreNeverDiscardedByAutomaticCleanup() throws Exception {
         InventoryLayout layout=new InventoryLayout();layout.set(9,Type.BARRIER);
         inventory.items.setInventorySlotContents(9,new ItemStack(Items.golden_apple));

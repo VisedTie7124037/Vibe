@@ -72,11 +72,11 @@ public class DiscordPresenceServerTest {
         constructor.setAccessible(true);
         DiscordPresence presence = constructor.newInstance();
         Class<?> activityType = Class.forName(DiscordPresence.class.getName() + "$Activity");
-        Constructor<?> activityConstructor = activityType.getDeclaredConstructor(String.class, String.class, boolean.class);
+        Constructor<?> activityConstructor = activityType.getDeclaredConstructor(String.class, String.class, boolean.class, String.class);
         activityConstructor.setAccessible(true);
         Field activity = DiscordPresence.class.getDeclaredField("activity");
         activity.setAccessible(true);
-        activity.set(presence, activityConstructor.newInstance("Playing Minecraft", "1/20 modules enabled", false));
+        activity.set(presence, activityConstructor.newInstance("Playing Minecraft", "1/20 modules enabled", false, null));
         Method disable = DiscordPresence.class.getDeclaredMethod("updateActivity", activityType);
         disable.setAccessible(true);
         Class<?> transportType = Class.forName(DiscordPresence.class.getName() + "$Transport");
@@ -103,6 +103,27 @@ public class DiscordPresenceServerTest {
         assertTrue(sent.get(1).contains("Playing Minecraft"));
         assertTrue(sent.get(2).contains("\"activity\":null"));
         assertTrue(sent.get(3).contains("\"code\":1000"));
+    }
+
+    @Test
+    public void downloadButtonAppearsOnlyForOnlineConfigs() throws Exception {
+        Constructor<DiscordPresence> constructor = DiscordPresence.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        DiscordPresence presence = constructor.newInstance();
+        Class<?> activityType = Class.forName(DiscordPresence.class.getName() + "$Activity");
+        Constructor<?> activity = activityType.getDeclaredConstructor(String.class, String.class, boolean.class, String.class);
+        activity.setAccessible(true);
+        Method json = DiscordPresence.class.getDeclaredMethod("activityJson", activityType);
+        json.setAccessible(true);
+        String shared = (String) json.invoke(presence, activity.newInstance("Playing Minecraft",
+                "4/20 modules enabled · My Config · skidderclub.xyz", false, "My Config"));
+        assertTrue(shared.contains("\"label\":\"Download Config\""));
+        assertTrue(shared.contains("https://github.com/SkidderClub/VibeConfig"));
+        assertTrue(shared.contains("My Config"));
+        String plain = (String) json.invoke(presence, activity.newInstance("Playing Minecraft",
+                "4/20 modules enabled · skidderclub.xyz", false, null));
+        assertTrue(plain.contains("\"label\":\"Download\""));
+        assertFalse(plain.contains("Download Config"));
     }
 
     private static byte[] rpcFrame(String payload) {

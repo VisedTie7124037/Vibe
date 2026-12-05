@@ -92,11 +92,28 @@ public final class DiscordPresence {
         INSTANCE.lastGameCheck = now;
         String details = currentDetails(Minecraft.getMinecraft(), showServer);
         int[] modules = moduleCounts(vibe);
-        String nextState = modules[0] + "/" + modules[1] + " modules enabled · skidderclub.xyz";
+        String config = configName(vibe);
+        String nextState = modules[0] + "/" + modules[1] + " modules enabled"
+                + (config == null ? "" : " · " + config) + " · skidderclub.xyz";
         if (previous == null || previous.showServer != showServer || !previous.details.equals(details)
-                || !previous.state.equals(nextState)) {
-            INSTANCE.updateActivity(new Activity(details, nextState, showServer));
+                || !previous.state.equals(nextState)
+                || !equal(previous.config, config)) {
+            INSTANCE.updateActivity(new Activity(details, nextState, showServer, config));
         }
+    }
+
+    /** The online profile the player is running; local configs are not shareable. */
+    private static String configName(Vibe vibe) {
+        if (vibe == null || vibe.getConfig() == null) return null;
+        String name = vibe.getConfig().getActiveName();
+        if (name == null || !name.regionMatches(true, 0, "online/", 0, 7)) return null;
+        name = name.substring(7);
+        if (name.isEmpty()) return null;
+        return name.length() > 48 ? name.substring(0, 48) : name;
+    }
+
+    private static boolean equal(String left, String right) {
+        return left == null ? right == null : left.equals(right);
     }
 
     private synchronized void updateActivity(Activity next) {
@@ -279,17 +296,18 @@ public final class DiscordPresence {
         Map<String, Object> timestamps = new LinkedHashMap<String, Object>();
         timestamps.put("start", started);
         activity.put("timestamps", timestamps);
-        // Discord renders at most two buttons. A plain website link says nothing the client
-        // download does not already say, so the first slot points at the config repository and
-        // the second keeps the client download.
-        Map<String, Object> config = new LinkedHashMap<String, Object>();
-        config.put("label", "Download Config");
-        config.put("url", CONFIG_REPOSITORY);
+        // Discord renders at most two buttons and only accepts HTTPS URLs. The download
+        // shortcut only makes sense while the player runs an online config.
+        List<Object> buttons = new ArrayList<Object>();
+        if (snapshot.config != null) {
+            Map<String, Object> config = new LinkedHashMap<String, Object>();
+            config.put("label", "Download Config");
+            config.put("url", CONFIG_REPOSITORY);
+            buttons.add(config);
+        }
         Map<String, Object> download = new LinkedHashMap<String, Object>();
         download.put("label", "Download");
         download.put("url", WEBSITE + "/#download");
-        List<Object> buttons = new ArrayList<Object>();
-        buttons.add(config);
         buttons.add(download);
         activity.put("buttons", buttons);
         activity.put("instance", false);
@@ -382,13 +400,14 @@ public final class DiscordPresence {
     }
 
     private static final class Activity {
-        final String details, state;
+        final String details, state, config;
         final boolean showServer;
 
-        Activity(String details, String state, boolean showServer) {
+        Activity(String details, String state, boolean showServer, String config) {
             this.details = details;
             this.state = state;
             this.showServer = showServer;
+            this.config = config;
         }
     }
 

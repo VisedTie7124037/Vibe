@@ -7,6 +7,7 @@ import dev.vibe.module.impl.combat.CriticalsModule;
 import dev.vibe.module.impl.combat.KillAuraModule;
 import dev.vibe.module.impl.combat.PickenSwitchModule;
 import dev.vibe.module.impl.meme.HypixelModule;
+import dev.vibe.module.impl.movement.MoveFixModule;
 import dev.vibe.module.impl.world.FastBreakModule;
 import dev.vibe.statistics.BlockBreakHooks;
 import java.util.ArrayDeque;
@@ -62,6 +63,14 @@ public abstract class PlayerControllerMPMixin {
     private void vibe$auraUse(EntityPlayer player, World world, ItemStack stack,
             CallbackInfoReturnable<Boolean> cir) {
         if (KillAuraModule.hypixelUseHook()) cir.setReturnValue(false);
+    }
+
+    /** A click is handled before this tick's walking packet, so the server still
+     * holds anti-aim's fallback rotation; thrown items must follow the camera. */
+    @Inject(method = "sendUseItem", at = @At("HEAD"))
+    private void vibe$useRotation(EntityPlayer player, World world, ItemStack stack,
+            CallbackInfoReturnable<Boolean> cir) {
+        MoveFixModule.reportCameraBeforeUse(player, HotbarSwitches.actionStack(stack));
     }
 
     // ------------------------------------------------------------------ block breaking

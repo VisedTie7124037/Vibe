@@ -8,6 +8,7 @@ import dev.vibe.module.Category;
 import dev.vibe.module.Module;
 import dev.vibe.module.impl.combat.VelocityModule;
 import dev.vibe.module.impl.world.ScaffoldModule;
+import dev.vibe.network.PacketDelayService;
 import dev.vibe.setting.BooleanSetting;
 import dev.vibe.setting.ModeSetting;
 import dev.vibe.setting.RangeSetting;
@@ -18,7 +19,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemEgg;
+import net.minecraft.item.ItemEnderPearl;
+import net.minecraft.item.ItemExpBottle;
+import net.minecraft.item.ItemFishingRod;
+import net.minecraft.item.ItemSnowball;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C03PacketPlayer;
@@ -259,6 +267,37 @@ public final class MoveFixModule extends Module {
         EntityPlayerSP player=Minecraft.getMinecraft().thePlayer;if(player==null)return false;
         beginPacketRotation(player);
         try{return action.getAsBoolean();}finally{endPacketRotation(player);}
+    }
+
+    /**
+     * Vanilla spawns thrown items on the server from the rotation of the last
+     * walking packet, and a click is handled before this tick's packet is
+     * built. A fallback rotation is cosmetic anti-aim, so it must not decide
+     * where a pearl, egg or snowball goes: report the camera immediately
+     * before the use transaction instead.
+     */
+    public static void reportCameraBeforeUse(EntityPlayer player, ItemStack stack) {
+        if (!throwsAlongRotation(stack)) return;
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (minecraft == null || player == null || player != minecraft.thePlayer
+                || minecraft.getNetHandler() == null) return;
+        MoveFixModule module = module();
+        if (module == null || !module.usesFallbackRotation()) return;
+        PacketDelayService.sendUnmodified(minecraft.getNetHandler(),
+                new C03PacketPlayer.C05PacketPlayerLook(player.rotationYaw, player.rotationPitch, player.onGround));
+    }
+
+    /** Items whose server-side spawn direction is the last reported rotation. */
+    private static boolean throwsAlongRotation(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0) return false;
+        Item item = stack.getItem();
+        return item instanceof ItemEnderPearl || item instanceof ItemSnowball || item instanceof ItemEgg
+                || item instanceof ItemExpBottle || item instanceof ItemFishingRod;
+    }
+
+    /** True while the server rotation is only AntiAim's cosmetic fallback. */
+    public boolean usesFallbackRotation() {
+        return fallbackRotation && activeRotation() != null;
     }
 
     /** Advances an unowned fake rotation toward the local camera. */
